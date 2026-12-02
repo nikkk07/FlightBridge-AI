@@ -261,3 +261,25 @@ def test_list_upload_province_inside_town():
     html = "<table><tr><th>Trade Name</th><th>Location</th></tr><tr><td>Moncton Flight College</td><td>Dieppe, Nb</td></tr></table>"
     rows, _ = list_upload.parse("tc_ftu", html.encode(), "tc.html", None, "2026-11-05")
     assert (rows[0].city, rows[0].region) == ("Dieppe", "New Brunswick")
+
+
+def test_google_refusing_does_not_stop_free_website_finding(clean_db, monkeypatch):
+    import psycopg
+    from flightbridge import automation
+    from flightbridge.research.places import PlacesError
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    with psycopg.connect(clean_db, autocommit=True) as c:
+        for n in ("Alpha Aero", "Bravo Aero", "Charlie Aero"):
+            _org(c, n)
+    guessed, google = [], []
+    monkeypatch.setattr(webfind, "guess", lambda name, *a, **k: guessed.append(name) or {"status": "not_found", "method": "guess"})
+
+    def refused(*a, **k):
+        google.append(a)
+        raise PlacesError("Places API 403: The caller does not have permission")
+    monkeypatch.setattr(automation, "find_website", refused)
+    out = automation.find_websites(clean_db, FakeFetcher({}), limit=5)
+    assert len(guessed) == 3 and len(google) == 1                    # one refusal, then free guesses carry on
+    assert out["google_error"].startswith("Places API 403")
+    with psycopg.connect(clean_db) as c:                              # Google is not marked as tried: retried later
+        assert c.execute("SELECT count(*) FROM flightbridge.audit_log WHERE action='website_search'").fetchone()[0] == 0

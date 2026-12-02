@@ -94,9 +94,9 @@ def sent_today(conn, now: datetime) -> int:
                         (day_start(now),)).fetchone()[0]
 
 
-def health(conn, since: datetime) -> dict:
+def health(conn, since: datetime, now: datetime | None = None) -> dict:
     """Sending health since `since` (at most 7 days back): sent, bounces, complaints, mailbox refusals."""
-    since = max(since, datetime.now(timezone.utc) - timedelta(days=7))
+    since = max(since, (now or datetime.now(timezone.utc)) - timedelta(days=7))
     sent = conn.execute("""SELECT count(*) FROM flightbridge.outbound_message WHERE status IN ('sent','send_unknown')
                            AND sent_at >= %s""", (since,)).fetchone()[0]
     bounces = conn.execute("""SELECT count(*) FROM flightbridge.email_message WHERE direction='inbound' AND is_bounce
@@ -220,7 +220,7 @@ def step(settings, sender=None, dns=None, now: datetime | None = None, rng: rand
         if paused_at:
             save_state(conn, {"paused_at": None, "pause_reason": None})
         since = max(filter(None, [_ts(cfg.get("since")), resume, now - timedelta(days=7)]))
-        why = pause_reason(health(conn, since))
+        why = pause_reason(health(conn, since, now))
         if why:
             save_state(conn, {"paused_at": now.isoformat(), "pause_reason": why, "status": "paused", "status_detail": why})
             db.audit(conn, "autopilot_paused", "system_setting", "send_autopilot", {"reason": why})

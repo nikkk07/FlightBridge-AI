@@ -21,6 +21,7 @@ from pathlib import Path
 from . import db
 from .research import pipeline
 from .research.fetch import SafeFetcher
+from .research.places import PlacesError
 from . import eligibility
 from .research import quota, sweep
 from .research.discover import assign_areas, due_areas, search_area
@@ -218,7 +219,12 @@ def find_websites(database_url: str, fetcher: SafeFetcher, limit: int, org_id: s
                     out["tavily_error"] = str(exc)[:200]
                     continue
             else:
-                res = find_website(name, city, country, ref, fetcher)     # PlacesError propagates: stop the stage
+                try:
+                    res = find_website(name, city, country, ref, fetcher)
+                except PlacesError as exc:        # Google refused or paused: stop using Google, keep the free methods going
+                    budget["google"] = 0
+                    out["google_error"] = str(exc)[:200]
+                    continue
                 res.setdefault("method", "google")
             with db.tx(database_url) as conn:
                 if res["status"] == "found":
@@ -376,6 +382,8 @@ def _paced(database_url: str, sku: str, n: int) -> int:
 def _stage(out: dict, name: str, fn, *args, **kw) -> None:
     try:
         out[name] = fn(*args, **kw)
+        if isinstance(out[name], dict) and out[name].get("google_error"):
+            out[f"{name}_error"] = out[name]["google_error"]       # stage finished its free work; still show Google's refusal
     except PlacesError as exc:
         out[f"{name}_error"] = str(exc)
     except Exception as exc:          # one stage failing never stops the others
