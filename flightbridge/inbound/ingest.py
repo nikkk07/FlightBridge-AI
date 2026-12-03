@@ -19,6 +19,9 @@ from ..compliance.suppression import email_hash
 from .readers import InboundMessage
 
 REF_RE = re.compile(r"\bFB-[0-9A-F]{12}\b")
+# an opt-out request written by a person (at the top of the message, not a newsletter footer) is always honoured
+OPT_OUT = re.compile(r"unsubscribe|remove me|opt[- ]?out|stop (?:emailing|sending)|do not (?:contact|email)", re.I)
+BOUNCE_SENDER = re.compile(r"^(mailer-daemon|postmaster|mail-daemon|bounce[s]?)@", re.I)
 
 
 def _suppress_contact(conn, email: str, reason: str, ref: str) -> None:
@@ -163,7 +166,14 @@ def poll_and_process(database_url: str, reader, folder: str = "INBOX", limit: in
     for m in reader.fetch_since(folder, last, limit):
         stats["fetched"] += 1
         with db.tx(database_url) as conn:           # one transaction per message: a crash never loses or doubles mail
-            mid = ingest(conn, m)
+            # the mailbox is a real person's inbox: only mail that belongs to FlightBridge outreach (a reply to our
+            # email, our reference token, a known school contact or domain) or a delivery failure is stored/read
+            if (_match_thread(conn, m)[0] is None and not BOUNCE_SENDER.match(m.from_address or "")
+                    and not OPT_OUT.search(f"{m.subject or ''} {(m.text or '')[:300]}")):
+                stats["ignored"] = stats.get("ignored", 0) + 1
+                mid = None
+            else:
+                mid = ingest(conn, m)
             if mid:
                 stats["stored"] += 1
                 if process_message(conn, mid, m.headers, llm):

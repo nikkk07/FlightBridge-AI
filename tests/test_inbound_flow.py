@@ -224,9 +224,19 @@ def test_out_of_office_keeps_followups(clean_db, rules):
     assert q(clean_db, "SELECT count(*) FROM flightbridge.ai_draft WHERE kind='reply'")[0][0] == 0
 
 
-def test_unknown_sender_goes_to_unmatched_thread_without_draft(clean_db, rules):
+def test_unrelated_mail_in_the_inbox_is_never_stored(clean_db, rules):
     setup_sent_initial(clean_db, rules)
-    poll_and_process(clean_db, FakeReader([msg(1, "Hello, who are you?", subject="Question", sender="stranger@other.example")]))
+    newsletter = "Big sale this week on headsets! " + "x" * 400 + " Unsubscribe here."
+    out = poll_and_process(clean_db, FakeReader([msg(1, "Hello, who are you?", subject="Question", sender="stranger@other.example"),
+                                                 msg(2, newsletter, subject="Deals", sender="news@shop.example")]))
+    assert out["ignored"] == 2 and out["stored"] == 0
+    assert q(clean_db, "SELECT count(*) FROM flightbridge.email_message WHERE direction='inbound'")[0][0] == 0
+
+
+def test_unknown_sender_asking_to_opt_out_is_kept_without_draft(clean_db, rules):
+    setup_sent_initial(clean_db, rules)
+    poll_and_process(clean_db, FakeReader([msg(1, "Please remove me from your mailing list.", subject="Question",
+                                               sender="stranger@other.example")]))
     assert q(clean_db, "SELECT match_method FROM flightbridge.email_message WHERE direction='inbound'")[0][0] == "unmatched"
     assert q(clean_db, "SELECT count(*) FROM flightbridge.ai_draft WHERE kind='reply'")[0][0] == 0
 
