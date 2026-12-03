@@ -26,6 +26,14 @@ from .settings import Settings, load_sender_profile
 log = logging.getLogger("flightbridge.worker")
 
 
+def _engine_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("flightbridge")
+    except Exception:
+        return "unknown"
+
+
 def build_reader(s: Settings):
     source = s.inbound_source or (secrets.settings().get("inbound_source") if s.database_url else None)
     if source == "hiox":                # HIOX India mailbox (cPanel): IMAP over TLS on 993
@@ -63,7 +71,7 @@ def run_once(s: Settings, reader=None, sender: SendingService | None = None, fet
 
 def _run_cycle(s: Settings, reader, sender, fetcher, research: bool, trigger: str) -> dict:
     run_id = automation.start_run(s.database_url, trigger)
-    out = {"run_id": run_id, "dry_run": s.dry_run, "outbound_enabled": s.outbound_enabled}
+    out = {"run_id": run_id, "engine": _engine_version(), "dry_run": s.dry_run, "outbound_enabled": s.outbound_enabled}
     try:
         if research:
             fetcher = fetcher or SafeFetcher(s.crawler_user_agent)
