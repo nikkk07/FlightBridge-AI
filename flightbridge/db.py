@@ -1,18 +1,58 @@
 """Thin psycopg helpers. Every unit of work is one transaction (commit on success, rollback on error)."""
 from __future__ import annotations
 
+import atexit
 import json
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
+from psycopg_pool import ConnectionPool
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"   # shipped inside the package
 
 
+# One small shared pool per database URL instead of a new connection per transaction (each new connection
+# through the Supabase pooler costs a TLS handshake, an auth and a log line).
+_pools: dict[str, ConnectionPool] = {}
+_pools_lock = threading.Lock()
+
+
+def _pool(database_url: str) -> ConnectionPool:
+    pool = _pools.get(database_url)
+    if pool is not None:
+        return pool
+    with _pools_lock:
+        pool = _pools.get(database_url)
+        if pool is None:
+            pool = ConnectionPool(
+                database_url, min_size=1, max_size=3, max_idle=300, max_lifetime=1800, timeout=10,
+                check=ConnectionPool.check_connection, open=False,
+                kwargs={"prepare_threshold": None,          # mandatory for the Supabase transaction pooler (6543)
+                        "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10,
+                        "keepalives_count": 3, "connect_timeout": 10})
+            pool.open(wait=False)
+            _pools[database_url] = pool
+        return pool
+
+
+def _close_pools() -> None:
+    with _pools_lock:
+        for pool in _pools.values():
+            try:
+                pool.close()
+            except Exception:
+                pass
+        _pools.clear()
+
+
+atexit.register(_close_pools)
+
+
 @contextmanager
 def tx(database_url: str):
-    with psycopg.connect(database_url, prepare_threshold=None) as conn:   # pgbouncer-safe, like the CRM
+    with _pool(database_url).connection() as conn:
         try:
             yield conn
             conn.commit()
